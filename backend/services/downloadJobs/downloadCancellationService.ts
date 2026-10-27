@@ -1,6 +1,7 @@
 import { getDownloadClient } from "../download/downloadClientSettings.ts";
 import { deemixQueueIds } from "../deemixClient.ts";
 import { mapWithConcurrency } from "../discovery/helpers.ts";
+import type { UsenetClientKey } from "../usenetClientCommon.ts";
 import { getHonkerQueueByName, listHonkerJobs, type HonkerPayload } from "../honkerDb.ts";
 import type { JsonValue } from "@russellthehippo/honker-node";
 import type { WeeklyFlowDownloadProviderWorkRow } from "../../db/rows.ts";
@@ -260,7 +261,7 @@ async function cancelDeemixWork(payloads: (HonkerPayload | null)[], jobs: Downlo
 }
 
 async function cancelUsenetWork(
-  clientKey: "nzbget" | "sabnzbd",
+  clientKey: UsenetClientKey,
   label: string,
   payloads: (HonkerPayload | null)[],
   jobs: DownloadJob[],
@@ -353,6 +354,7 @@ async function cancelProviderWork(
     cancelDeemixWork(payloads, jobs),
     cancelUsenetWork("sabnzbd", "SABnzbd", payloads, jobs),
     cancelUsenetWork("nzbget", "NZBGet", payloads, jobs),
+    cancelUsenetWork("tidarr", "Tidarr", payloads, jobs),
     cancelYtdlpWork(payloads, jobs),
   ]);
   const failures = results
@@ -361,12 +363,13 @@ async function cancelProviderWork(
   if (failures.length > 0) {
     throw new AggregateError(failures, "Could not cancel download provider work");
   }
-  const [slskd, deemix, sabnzbd, nzbget, ytdlp] = results;
+  const [slskd, deemix, sabnzbd, nzbget, tidarr, ytdlp] = results;
   return {
     slskd: fulfilledValue(slskd),
     deemix: fulfilledValue(deemix),
     sabnzbd: fulfilledValue(sabnzbd),
     nzbget: fulfilledValue(nzbget),
+    tidarr: fulfilledValue(tidarr),
     ytdlp: fulfilledValue(ytdlp),
   };
 }
