@@ -843,3 +843,39 @@
 .wrapped-notice .wrapped-word {
   font-size: 18cqw;
 }
+
+.wrapped-doodle {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.wrapped-doodle path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1 2;
+  animation: wrapped-draw calc(var(--wrapped-t) * 46) var(--aurral-ease-out)
+    calc(var(--wrapped-t) * 2) backwards;
+}
+.wrapped-doodle .wrapped-doodle-exit {
+  animation-duration: calc(var(--wrapped-t) * 8);
+  animation-delay: calc(var(--wrapped-t) * 61);
+  animation-timing-function: var(--aurral-ease-in-out);
+}
+.wrapped-doodle .wrapped-doodle-echo {
+  stroke-width: 0.52;
+  opacity: 0.6;
+}
+.wrapped-frame--paused .wrapped-doodle path,
+.wrapped-slide--leaving .wrapped-doodle path {
+  animation-play-state: paused;
+}
+@keyframes wrapped-draw {
+  from {
+    stroke-dashoffset: 1.02;
+  }
+}
