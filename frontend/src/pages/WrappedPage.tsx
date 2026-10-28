@@ -48,7 +48,6 @@ import { useModalDialog } from "../hooks/useModalDialog.ts";
 import { RotateCcw, Volume2, VolumeX, X } from "../components/icons.tsx";
 import TooltipButton from "../components/TooltipButton.tsx";
 import WrappedIntro from "./WrappedIntro.tsx";
-import { doodlePlan, drawDoodle, type DoodleKind, type Side } from "./wrappedDoodle.ts";
 import "./wrapped.css";
 
 type Slide = {
@@ -931,32 +930,6 @@ function ShareCard({
   );
 }
 
-function Doodle({ kind, enter, seed }: { kind: DoodleKind; enter: Side; seed: number }) {
-  const ref = useRef<SVGSVGElement>(null);
-  useLayoutEffect(() => {
-    const svg = ref.current;
-    const slide = svg?.parentElement;
-    if (!svg || !slide) return;
-    const draw = () => {
-      const { height, paths } = drawDoodle(slide, kind, enter, seed);
-      svg.setAttribute("viewBox", `0 0 100 ${height}`);
-      svg.querySelectorAll("path").forEach((path, index) => path.setAttribute("d", paths[index]));
-    };
-    draw();
-    const observer = new ResizeObserver(draw);
-    for (const pad of slide.querySelectorAll(".wrapped-bottom")) observer.observe(pad);
-    return () => observer.disconnect();
-  }, [enter, kind, seed]);
-  return (
-    <svg ref={ref} className="wrapped-doodle" preserveAspectRatio="none" aria-hidden="true">
-      <path pathLength={1} />
-      <path className="wrapped-doodle-echo" pathLength={1} />
-      <path className="wrapped-doodle-exit" pathLength={1} />
-      <path className="wrapped-doodle-exit wrapped-doodle-echo" pathLength={1} />
-    </svg>
-  );
-}
-
 function Story({
   summary,
   username,
@@ -970,7 +943,6 @@ function Story({
 }) {
   const slides = useMemo(() => storySlides(summary), [summary]);
   const palette = useMemo(() => wrappedPalette(summary), [summary]);
-  const doodles = useMemo(() => doodlePlan(slides.map((entry) => entry.kind)), [slides]);
   const [view, setView] = useState<{ index: number; leaving: number | null }>({
     index: 0,
     leaving: null,
@@ -1230,9 +1202,6 @@ function Story({
                 onAnimationEnd={position === index ? settle : undefined}
               >
                 {content(entry, position === index)}
-                {doodles[position] && (
-                  <Doodle {...doodles[position]} seed={summary.year * 100 + position} />
-                )}
               </div>
             );
           })}
