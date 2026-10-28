@@ -28,6 +28,7 @@ import {
 import { DEFAULT_LIBRARY_VIEW, LIBRARY_VIEWS } from "../navigation/libraryNavConfig";
 import { useDiscoverRecent } from "../contexts/DiscoverRecentProvider";
 import { useStorageHealth } from "../hooks/useStorageHealth";
+import { useSiteLogo } from "../hooks/useSiteLogo";
 import SidebarStageBackdrop, {
   getSidebarStageBackdropEnabled,
   resolveSidebarStageBackdropVariant,
@@ -55,6 +56,7 @@ type SidebarNavItem = {
 function Sidebar({ mode, width = 208, settingsMode = false }: SidebarProps) {
   const location = useLocation();
   const { user, bootstrap } = useAuth();
+  const logo = useSiteLogo();
   const [showStageBackdrop, setShowStageBackdrop] = useState(() =>
     getSidebarStageBackdropEnabled(user?.id),
   );
@@ -265,8 +267,7 @@ function Sidebar({ mode, width = 208, settingsMode = false }: SidebarProps) {
     if (item.section === "discover") {
       const isRecommendedActive =
         location.pathname === "/search" && location.search === "?type=recommended";
-      const isTrendingActive =
-        location.pathname === "/search" && location.search === "?type=trending";
+      const isTrendingActive = location.pathname.startsWith("/discover/trending");
       return (
         <nav className="sidebar-subnav" aria-label={`${item.label} views`}>
           <RouteLink
@@ -284,7 +285,7 @@ function Sidebar({ mode, width = 208, settingsMode = false }: SidebarProps) {
             Recommended
           </RouteLink>
           <RouteLink
-            to="/search?type=trending"
+            to="/discover/trending"
             className={`sidebar-subnav-link${isTrendingActive ? " is-active" : ""}`}
             aria-current={isTrendingActive ? "page" : undefined}
           >
@@ -382,7 +383,7 @@ function Sidebar({ mode, width = 208, settingsMode = false }: SidebarProps) {
       {stageBackdropVariant ? <SidebarStageBackdrop variant={stageBackdropVariant} /> : null}
       <div className="sidebar-logo-row">
         <RouteLink to="/" className="sidebar-logo-link">
-          <img src="/arralogo.svg" alt="Aurral logo" className="sidebar-logo" />
+          <img src={logo.src} alt="Aurral logo" className={`sidebar-logo${logo.className}`} />
           {!isIcons && <span className="sidebar-title">Aurral</span>}
         </RouteLink>
       </div>

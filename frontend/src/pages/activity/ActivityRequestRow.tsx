@@ -8,6 +8,7 @@ import {
   Play,
   RotateCcw,
   Square,
+  TrendUp,
   XCircle,
   ChevronDown,
   ChevronRight,
@@ -56,7 +57,7 @@ function getStatusMeta(request: ActivityRequest) {
   if (request.status === "blocked") {
     return { icon: Eye, label: request.statusLabel || "Needs review", tone: "review" };
   }
-  if (request.status === "processing" || request.status === "pending") {
+  if (request.status === "processing") {
     return {
       label: request.statusLabel || "In progress",
       tone: "active",
@@ -162,6 +163,11 @@ export default function ActivityRequestRow({
   const jobError = request.jobId ? jobErrors[request.jobId] : undefined;
   const reviewReasonSummary = isBlockedTrack ? formatReviewReasonSummary(request.subtitle) : null;
   const rowLabel = `${displayTitle}${displayMeta ? `, ${displayMeta}` : ""}`;
+  const upgradeLabel = request.upgrade
+    ? request.upgrade.fromQuality
+      ? `Upgrade from ${request.upgrade.fromQuality}`
+      : "Quality upgrade"
+    : null;
 
   return (
     <article className="activity-row">
@@ -234,6 +240,13 @@ export default function ActivityRequestRow({
           </span>
         ) : null}
       </div>
+      {upgradeLabel ? (
+        <Tooltip content={upgradeLabel}>
+          <span className="activity-row__kind" role="img" aria-label={upgradeLabel}>
+            <TrendUp aria-hidden="true" />
+          </span>
+        </Tooltip>
+      ) : null}
       <span className={`activity-row__status-label activity-row__status-label--${status.tone}`}>
         {status.label}
       </span>

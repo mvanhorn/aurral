@@ -551,6 +551,20 @@ db.exec(`
     published_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS trending_charts (
+    chart TEXT PRIMARY KEY NOT NULL,
+    region TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    data TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS trending_chart_days (
+    chart TEXT NOT NULL,
+    day TEXT NOT NULL,
+    item_keys TEXT NOT NULL,
+    PRIMARY KEY (chart, day)
+  );
+
   CREATE TABLE IF NOT EXISTS slskd_transfer_history (
     id TEXT PRIMARY KEY,
     job_id TEXT,
@@ -791,6 +805,15 @@ db.transaction(() => {
   db.prepare(
     "DELETE FROM deezer_mbid_cache WHERE cache_key LIKE 'dz:%' OR cache_key LIKE 'aa:%'",
   ).run();
+}).immediate();
+
+const artistGuessesMigrationKey = "migration:name-guesses-v2";
+db.transaction(() => {
+  const claimed = db
+    .prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)")
+    .run(artistGuessesMigrationKey, "1");
+  if (claimed.changes === 0) return;
+  db.prepare("DELETE FROM musicbrainz_artist_mbid_cache").run();
 }).immediate();
 
 const albumCreditsMigrationKey = "migration:album-credits-v1";

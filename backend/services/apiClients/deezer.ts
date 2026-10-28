@@ -5,6 +5,7 @@ import createRateLimiter from "./rateLimiter.ts";
 interface DeezerArtist {
   id?: number | string;
   name?: string;
+  picture_xl?: string;
   picture_big?: string;
   picture_medium?: string;
   picture?: string;
@@ -29,6 +30,7 @@ interface DeezerAlbum {
   record_type?: string;
   type?: string;
   release_date?: string;
+  cover_xl?: string;
   cover_big?: string;
   cover_medium?: string;
   cover?: string;
@@ -66,10 +68,15 @@ const deezerPreviewMatchCache = createCache(6 * 3600);
 const deezerTopTrackCache = createCache(3600);
 const deezerPreviewLinkCache = createCache(5 * 60);
 const deezerInflightRequests = new Map();
-const deezerTrackListLimiter = createRateLimiter(110);
+const deezerLimiter = createRateLimiter(110);
 
 const isDeezerOutage = (data: { error?: { code?: number } } | null | undefined) =>
   Boolean(data?.error) && data?.error?.code !== 800;
+
+const deezerArtistPhoto = (artist: DeezerArtist) => {
+  const url = artist.picture_xl || artist.picture_big || artist.picture_medium;
+  return url && !url.includes("/images/artist//") ? url : null;
+};
 
 async function cachedOrInflight<T>(
   cache: ReturnType<typeof createCache>,
@@ -105,62 +112,50 @@ export async function getDeezerPreviewLink(trackId: string): Promise<string | nu
   });
 }
 
+const artistNameKey = (value: unknown) => {
+  const name = String(value || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+  return (
+    name
+      .replace(/^the\s+/, "")
+      .replace(/&/g, " and ")
+      .replace(/[^\p{L}\p{N}]+/gu, "") || name
+  );
+};
+
 export async function getDeezerArtist(
   artistName: string,
   { throwOnError = false }: { throwOnError?: boolean } = {},
 ) {
-  const normalizedName = artistName.toLowerCase().trim();
+  const wanted = artistNameKey(artistName);
+  if (!wanted) return null;
+  const cacheKey = `name:${artistName.toLowerCase().trim()}`;
 
   try {
-    return await cachedOrInflight(
-      deezerArtistCache,
-      normalizedName,
-      deezerInflightRequests,
-      async () => {
-        const searchRes = await axios.get("https://api.deezer.com/search/artist", {
-          params: { q: artistName, limit: 5 },
-          timeout: 3000,
-        });
-        if (searchRes.data?.error) throw new Error("Deezer artist search unavailable");
-        const artists: DeezerArtist[] | undefined = searchRes.data?.data;
-        if (!artists?.length) {
-          deezerArtistCache.set(normalizedName, null);
-          return null;
-        }
-
-        const searchLower = normalizedName.replace(/^the\s+/i, "");
-        let bestMatch: DeezerArtist | null = null;
-
-        for (const a of artists) {
-          if (!a?.id) continue;
-          const aNameLower = (a.name || "").toLowerCase().replace(/^the\s+/i, "");
-          if (aNameLower === searchLower || aNameLower === normalizedName) {
-            bestMatch = a;
-            break;
+    return await cachedOrInflight(deezerArtistCache, cacheKey, deezerInflightRequests, async () => {
+      const response = await deezerLimiter.schedule(() =>
+        axios.get("https://api.deezer.com/search/artist", {
+          params: { q: artistName, limit: 10 },
+          timeout: 5000,
+        }),
+      );
+      if (isDeezerOutage(response.data)) throw new Error("Deezer artist search unavailable");
+      const match: DeezerArtist | undefined = (response.data?.data || []).find(
+        (artist: DeezerArtist) => artist?.id && artistNameKey(artist.name) === wanted,
+      );
+      const result = match?.id
+        ? {
+            id: match.id,
+            name: match.name,
+            imageUrl: deezerArtistPhoto(match),
           }
-          if (!bestMatch && aNameLower.includes(searchLower)) {
-            bestMatch = a;
-          }
-        }
-
-        if (!bestMatch) {
-          bestMatch = artists[0];
-        }
-
-        if (!bestMatch?.id) {
-          deezerArtistCache.set(normalizedName, null);
-          return null;
-        }
-
-        const result = {
-          id: bestMatch.id,
-          name: bestMatch.name,
-          imageUrl: bestMatch.picture_big || bestMatch.picture_medium || bestMatch.picture || null,
-        };
-        deezerArtistCache.set(normalizedName, result);
-        return result;
-      },
-    );
+        : null;
+      deezerArtistCache.set(cacheKey, result);
+      return result;
+    });
   } catch (error) {
     if (throwOnError) throw error;
     return null;
@@ -189,7 +184,7 @@ export async function getDeezerArtistById(
       const result = {
         id: data.id,
         name: data.name || null,
-        imageUrl: data.picture_big || data.picture_medium || data.picture || null,
+        imageUrl: deezerArtistPhoto(data),
       };
       deezerArtistCache.set(cacheKey, result);
       return result;
@@ -227,53 +222,52 @@ async function getDeezerArtistTopTracksById(artistId: DeezerArtistId) {
   });
 }
 
-const artistNameKey = (value: unknown) =>
-  String(value || "")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/^the\s+/, "")
-    .replace(/&/g, " and ")
-    .replace(/[^\p{L}\p{N}]+/gu, "");
-
-async function findDeezerArtistIdByExactName(artistName: string) {
-  const wanted = artistNameKey(artistName);
-  if (!wanted) return null;
-  return cachedOrInflight(
-    deezerArtistCache,
-    `exact:${wanted}`,
-    deezerInflightRequests,
-    async () => {
-      const response = await deezerTrackListLimiter.schedule(() =>
-        axios.get("https://api.deezer.com/search/artist", {
-          params: { q: artistName, limit: 10 },
-          timeout: 5000,
-        }),
-      );
-      if (isDeezerOutage(response.data)) throw new Error("Deezer artist search unavailable");
-      const match = (response.data?.data || []).find(
-        (artist: DeezerArtist) => artist?.id && artistNameKey(artist.name) === wanted,
-      );
-      const id = match ? String(match.id) : null;
-      deezerArtistCache.set(`exact:${wanted}`, id);
-      return id;
-    },
-  );
+export async function deezerGetRelatedArtists(
+  artistId: DeezerArtistId,
+  { limit = 25 }: { limit?: number } = {},
+) {
+  const normalizedId = String(artistId || "").trim();
+  if (!normalizedId) return [];
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 25));
+  const cacheKey = `related:${normalizedId}:${safeLimit}`;
+  return cachedOrInflight(deezerArtistCache, cacheKey, deezerInflightRequests, async () => {
+    const response = await deezerLimiter.schedule(() =>
+      axios.get(`https://api.deezer.com/artist/${normalizedId}/related`, {
+        params: { limit: safeLimit },
+        timeout: 5000,
+      }),
+    );
+    if (isDeezerOutage(response.data)) throw new Error("Deezer related artists unavailable");
+    const rows: DeezerArtist[] = response.data?.data || [];
+    const artists = rows.flatMap((artist) =>
+      artist?.id && artist.name?.trim()
+        ? [
+            {
+              name: artist.name.trim(),
+              image: deezerArtistPhoto(artist),
+            },
+          ]
+        : [],
+    );
+    deezerArtistCache.set(cacheKey, artists);
+    return artists;
+  });
 }
 
 export async function deezerGetArtistTopTrackList(
   artistName: string,
   { limit = 25 }: { limit?: number } = {},
 ) {
-  const artistId = await findDeezerArtistIdByExactName(artistName);
-  if (!artistId) return [];
+  const artist = await getDeezerArtist(artistName, { throwOnError: true });
+  if (!artist) return [];
+  const artistId = String(artist.id);
   const safeLimit = Math.min(100, Math.max(1, Number(limit) || 25));
   return cachedOrInflight(
     deezerTopTrackCache,
     `dz-list:${artistId}:${safeLimit}`,
     deezerInflightRequests,
     async () => {
-      const response = await deezerTrackListLimiter.schedule(() =>
+      const response = await deezerLimiter.schedule(() =>
         axios.get(`https://api.deezer.com/artist/${artistId}/top`, {
           params: { limit: safeLimit },
           timeout: 5000,
@@ -458,7 +452,7 @@ export async function getDeezerAlbumsForArtist(
           "first-release-date": releaseDate ? releaseDate.slice(0, 4) : null,
           "primary-type": primaryType,
           "secondary-types": [],
-          _coverUrl: a.cover_big || a.cover_medium || a.cover || null,
+          _coverUrl: a.cover_xl || a.cover_big || a.cover_medium || a.cover || null,
           fans: typeof a.fans === "number" ? a.fans : 0,
           _normalizedTitle: normalizeTitle(title),
           _releaseDate: releaseDate,

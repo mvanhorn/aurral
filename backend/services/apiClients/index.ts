@@ -7,7 +7,6 @@ export {
   normalizeNewsGroups,
   DEFAULT_NEWS_FEEDS,
   DEFAULT_NEWS_GROUPS,
-  getMusicBrainzContact,
   getMusicbrainzApiBaseUrl,
   getMetadataProviderHealthSnapshot,
 } from "./config.ts";
@@ -18,9 +17,6 @@ export {
   getMusicbrainzAppearsOnScanState,
   musicbrainzGetArtistNameByMbid,
   musicbrainzGetArtistIdentityByMbid,
-  musicbrainzGetCachedArtistMbidByName,
-  musicbrainzResolveArtistMbidByName,
-  musicbrainzResolveLibraryArtistMbid,
   musicbrainzSearchArtistsByTag,
 } from "./musicbrainz.ts";
 
@@ -37,6 +33,8 @@ export {
   deezerGetArtistTopTracks,
   deezerGetArtistTopTracksById,
   deezerGetArtistTopTrackList,
+  deezerGetRelatedArtists,
+  getDeezerArtist,
   deezerGetAlbumTracks,
   enrichTracksWithDeezerPreviews,
   getDeezerPreviewLink,

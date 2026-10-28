@@ -3,16 +3,10 @@ import axios from "../../../lib/axiosFetch.ts";
 import { asAppError } from "../../../lib/errors.ts";
 import createCache from "../apiClients/simpleCache.ts";
 import { dbOps } from "../../db/helpers/index.ts";
-import {
-  APP_NAME,
-  APP_VERSION,
-  DEFAULT_METADATA_BASE_URL,
-  MUSICBRAINZ_API,
-} from "../../config/constants.ts";
+import { APP_NAME, APP_VERSION, DEFAULT_METADATA_BASE_URL } from "../../config/constants.ts";
 import {
   getNormalizedText,
   rankAlbumCandidates,
-  rankArtistCandidates,
   runningOrder,
   scoreTextMatch,
   withPressingDurations,
@@ -27,8 +21,9 @@ import {
   type NormalizedRelease,
 } from "./brainzmashMappers.ts";
 import { selectBestAlbumImage } from "../imageService.ts";
-import { withoutFeaturedArtists } from "../trackMatching/titleText.ts";
+import { coreAlbumTitle, withoutFeaturedArtists } from "../trackMatching/titleText.ts";
 import createRateLimiter from "../apiClients/rateLimiter.ts";
+import { musicbrainzGet } from "../apiClients/musicbrainzHttp.ts";
 import { runSharedInflight } from "../sharedInflight.ts";
 import { logger, safeLogDiagnostic } from "../logger.ts";
 import { setTimeout as delay } from "node:timers/promises";
@@ -36,6 +31,7 @@ import {
   acquireMetadataRequest,
   clearMetadataRequestStates,
   completeMetadataRequest,
+  deferMetadataRequest,
   failMetadataRequest,
   getMetadataProviderBudget,
   getMetadataRequestState,
@@ -69,6 +65,16 @@ interface AlbumSearchEntry {
   secondarytypes?: string[];
   releasedate?: string;
   images?: SearchImage[];
+}
+
+interface MusicBrainzReleaseGroupHit {
+  id?: string;
+  title?: string;
+  score?: number;
+  "primary-type"?: string | null;
+  "secondary-types"?: string[];
+  "first-release-date"?: string;
+  "artist-credit"?: { name?: string; artist?: { id?: string; name?: string } }[];
 }
 
 interface AlbumSearchItem {
@@ -105,6 +111,7 @@ const METADATA_SEARCH_CACHE_TTL_SECONDS = 24 * 60 * 60;
 const METADATA_NOT_FOUND_CACHE_TTL_SECONDS = 24 * 60 * 60;
 const METADATA_RATE_LIMIT_FALLBACK_COOLDOWN_MS = 5_000;
 const METADATA_FORBIDDEN_COOLDOWN_MS = 5 * 60_000;
+const METADATA_RATE_LIMIT_MAX_COOLDOWN_MS = 15 * 60_000;
 const METADATA_CACHE_MAX_ENTRIES = 20_000;
 const METADATA_HOT_CACHE_TTL_SECONDS = 60;
 const METADATA_HOT_CACHE_MAX_ENTRIES = 50;
@@ -266,7 +273,10 @@ function getMetadataCircuitError(baseUrl: string) {
 }
 
 function openMetadataCircuit(baseUrl: string, status: number, error: unknown) {
-  const cooldownMs = status === 403 ? METADATA_FORBIDDEN_COOLDOWN_MS : getRetryAfterMs(error);
+  const cooldownMs =
+    status === 403
+      ? METADATA_FORBIDDEN_COOLDOWN_MS
+      : Math.min(getRetryAfterMs(error), METADATA_RATE_LIMIT_MAX_COOLDOWN_MS);
   setMetadataProviderCooldown(baseUrl, status, Date.now() + cooldownMs);
 }
 
@@ -484,6 +494,14 @@ function refreshMetadata<T>(
             status != null
               ? `HTTP ${status}`
               : String(failure?.code || failure?.message || "Unknown error");
+          // BrainzMash answers 429 when the same album is asked for again within
+          // a week, so only that entity waits out the Retry-After.
+          if (status === 429 && leaseToken && !isMetadataCircuitError(error)) {
+            const retryAt = Date.now() + getRetryAfterMs(error);
+            deferMetadataRequest(cacheKey, leaseToken, retryAt);
+            if (fallbackValue !== undefined) return fallbackValue;
+            throw createMetadataCooldownError(retryAt - Date.now());
+          }
           if (status === 403 || status === 429) {
             if (!isMetadataCircuitError(error)) {
               openMetadataCircuit(baseUrl, status, error);
@@ -670,7 +688,8 @@ export async function searchArtists(
     limit = 24,
     offset = 0,
     signal,
-  }: { limit?: number; offset?: number; signal?: AbortSignal } = {},
+    throwOnFailure = false,
+  }: { limit?: number; offset?: number; signal?: AbortSignal; throwOnFailure?: boolean } = {},
 ) {
   let items: NormalizedArtist[] = [];
   try {
@@ -686,8 +705,9 @@ export async function searchArtists(
     items = source.map((entry) => ({
       ...toNormalizedArtist(entry),
     }));
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
+    if (throwOnFailure) throw error;
   }
   return {
     query,
@@ -770,25 +790,19 @@ export async function searchAlbums(
     const mbQuery = artistName
       ? `artist:"${escapeLucenePhrase(artistName)}" AND releasegroup:"${escapeLucenePhrase(query)}"`
       : String(query || "").trim();
-    const response = await axios.get(`${MUSICBRAINZ_API}/release-group`, {
-      params: {
-        fmt: "json",
-        query: mbQuery,
-        limit: requestedLimit,
-        offset: 0,
-      },
-      timeout: 8000,
-      headers: {
-        "User-Agent": `${APP_NAME}/${APP_VERSION} (metadata album fallback)`,
-      },
-      signal,
+    const data = await musicbrainzGet<{ "release-groups"?: MusicBrainzReleaseGroupHit[] }>(
+      "/release-group",
+      { query: mbQuery, limit: requestedLimit },
+      { signal },
+    ).catch((error) => {
+      signal?.throwIfAborted();
+      failure = error;
+      return null;
     });
-    const source = Array.isArray(response?.data?.["release-groups"])
-      ? response.data["release-groups"]
-      : [];
+    const source = Array.isArray(data?.["release-groups"]) ? data["release-groups"] : [];
     items = source.map((entry, index) => {
       const artistCredit = Array.isArray(entry?.["artist-credit"]) ? entry["artist-credit"] : [];
-      const primaryArtist = artistCredit[0]?.artist || {};
+      const primaryArtist = artistCredit[0]?.artist;
       return {
         id: entry?.id,
         title: entry?.title || "Untitled Release",
@@ -800,7 +814,7 @@ export async function searchAlbums(
         coverUrl: null,
         images: [],
         inLibrary: false,
-        score: Number(entry?.score || entry?.["ext:score"] || Math.max(0, 100 - index)) || 0,
+        score: Number(entry?.score || Math.max(0, 100 - index)) || 0,
         releaseStatuses: [],
       };
     });
@@ -848,10 +862,12 @@ function artistNameForms(name: unknown) {
   const parts = value.split(",").map((part) => part.trim());
   const variants =
     parts.length === 2 && parts.every(Boolean) ? [value, `${parts[1]} ${parts[0]}`] : [value];
-  return variants.map((variant) => getNormalizedText(variant).replace(/^the /, "")).filter(Boolean);
+  return variants
+    .map((variant) => getNormalizedText(variant).replace(/^the /, "") || variant.toLowerCase())
+    .filter(Boolean);
 }
 
-const hasArtistName = (name: unknown, artist: ArtistLike) => {
+export const hasArtistName = (name: unknown, artist: ArtistLike) => {
   const forms = new Set(artistNameForms(name));
   return [artist?.name, ...(artist?.aliases || [])].some((candidate) =>
     artistNameForms(candidate).some((form) => forms.has(form)),
@@ -864,46 +880,13 @@ export function isCreditedArtist(credit: string | null | undefined, artist: Arti
   return hasArtistName(credit, artist) || hasArtistName(withoutFeaturedArtists(credit), artist);
 }
 
-// Search also finds artists that share only a word with the name, such as
-// "Andrew Dance" for "Dance Gavin Dance feat. Andrew Wells", so a match must
-// carry the name. A credit with a guest falls back to its lead artist.
-export async function resolveArtistByName(name: string): Promise<string | null> {
-  const result = await searchArtists(name, { limit: 10, offset: 0 });
-  const ranked = rankArtistCandidates(name, result.items);
-  const named = ranked.find((artist) => hasArtistName(name, artist));
-  if (named) return named.id || null;
-  const lead = withoutFeaturedArtists(name);
-  return lead && lead !== String(name || "").trim() ? resolveArtistByName(lead) : null;
-}
-
-export async function resolveLibraryArtistByName(name: string) {
-  const forms = new Set(artistNameForms(name));
-  if (forms.size === 0) return null;
-  const data = await request<ArtistResponse[]>("/search/artist", {
-    query: String(name).trim(),
-    limit: 10,
-  });
-  const matches = new Set(
-    (Array.isArray(data) ? data : [])
-      .map(toNormalizedArtist)
-      .filter(
-        (artist) =>
-          artist.id &&
-          [artist.name, ...artist.aliases].some((candidate) =>
-            artistNameForms(candidate).some((form) => forms.has(form)),
-          ),
-      )
-      .map((artist) => artist.id),
-  );
-  return matches.size === 1 ? [...matches][0] : null;
-}
-
 // A search the provider could not answer throws, so a caller can tell an
 // outage from an album MusicBrainz does not have. A match has the title and
 // credits the artist by ID or by name. The search without the artist finds an
 // artist written another way, such as in another script, and also other
-// artists' albums with the same title. `holds` checks a match further, such
-// as that it lists the song being downloaded.
+// artists' albums with the same title. A title that names an edition, such as
+// "Nevermind (Remastered)", also matches the album without it. `holds` checks
+// a match further, such as that it lists the song being downloaded.
 export async function resolveAlbumByArtistAndTitle({
   artistName = "",
   artistMbid = "",
@@ -926,21 +909,25 @@ export async function resolveAlbumByArtistAndTitle({
     [{ id: album?.artistId }, ...(album?.artists || [])].some(
       (artist) => (artistMbid && artist.id === artistMbid) || isCreditedArtist(artistName, artist),
     );
+  const core = coreAlbumTitle(albumTitle);
+  const titled = (title: string) =>
+    scoreTextMatch(title, albumTitle) >= 85 || scoreTextMatch(coreAlbumTitle(title), core) >= 85;
   const tried = new Set();
-  for (const searchArtist of new Set([artistName, ""])) {
-    const result = await searchAlbums(albumTitle, {
-      artistName: searchArtist,
-      limit: 10,
-      offset: 0,
-      throwOnFailure: true,
-    });
-    const ranked = rankAlbumCandidates(albumTitle, result.items, { artistName, releaseYear });
-    for (const candidate of ranked) {
-      if (!candidate?.id || tried.has(candidate.id)) continue;
-      if (scoreTextMatch(candidate.title, albumTitle) < 85) continue;
-      tried.add(candidate.id);
-      if ((artistName || artistMbid) && !byArtist(await albumOrNone(candidate.id))) continue;
-      if (!holds || (await holds(candidate.id))) return candidate.id;
+  for (const searchTitle of new Set([albumTitle, core])) {
+    for (const searchArtist of new Set([artistName, ""])) {
+      const result = await searchAlbums(searchTitle, {
+        artistName: searchArtist,
+        limit: 10,
+        offset: 0,
+        throwOnFailure: true,
+      });
+      const ranked = rankAlbumCandidates(albumTitle, result.items, { artistName, releaseYear });
+      for (const candidate of ranked) {
+        if (!candidate?.id || tried.has(candidate.id) || !titled(candidate.title)) continue;
+        tried.add(candidate.id);
+        if ((artistName || artistMbid) && !byArtist(await albumOrNone(candidate.id))) continue;
+        if (!holds || (await holds(candidate.id))) return candidate.id;
+      }
     }
   }
   return null;
